@@ -20,7 +20,7 @@ namespace CerealApi.Controllers
             return Ok(await cerealService.GetCereal(id ?? null));
         }
 
-        [Authorize]
+        //[Authorize]
         [HttpPost("cereal/filter")]
         public async Task<IActionResult> GetCerealFromFilter([FromBody] CerealFilterRequest request)
         {

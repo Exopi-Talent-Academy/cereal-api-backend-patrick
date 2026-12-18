@@ -2,6 +2,8 @@
 using CerealApi.Models.Enums;
 using Npgsql;
 using System.Text;
+using System.Text.Json;
+using System.Globalization;
 
 namespace CerealApi.Repository
 {
@@ -12,7 +14,7 @@ namespace CerealApi.Repository
             var cereals = new List<Cereal>();
             await using var connection = await dataSource.OpenConnectionAsync();
             await using var command = connection.CreateCommand();
-            if(id.HasValue)
+            if (id.HasValue)
             {
                 command.CommandText = "SELECT * FROM cereals WHERE id = @id";
                 command.Parameters.AddWithValue("id", id);
@@ -56,6 +58,11 @@ namespace CerealApi.Repository
 
             await using var command = BuildFilterCommand(request, connection);
 
+            Console.WriteLine($"Executing SQL: {command.CommandText}");
+            foreach (NpgsqlParameter parameter in command.Parameters)
+            {
+                Console.WriteLine($"{parameter.ParameterName} = {parameter.Value}");
+            }
             var cereals = new List<Cereal>();
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -315,7 +322,7 @@ namespace CerealApi.Repository
                     $"{sqlColumn} {sqlOperator} @{parameterName}");
 
                 // Convert JSON value into a C# value.
-                object parameterValue = GetParameterValue(filter.Value);
+                object parameterValue = GetParameterValue(requestedColumn, filter.Value);
 
                 // Add parameter.
                 command.Parameters.AddWithValue(parameterName, parameterValue);
@@ -337,6 +344,7 @@ namespace CerealApi.Repository
                 if (itemType != null)
                 {
                     sql.Append($"type = '{itemType}'");
+                    sql.Append(" AND ");
                 }
                 sql.Append(string.Join(" AND ", conditions));
             }
@@ -346,28 +354,61 @@ namespace CerealApi.Repository
             return command;
         }
 
-        private static object GetParameterValue(object value)
+        private static object GetParameterValue(string column, object value)
         {
-            if (value is not System.Text.Json.JsonElement jsonValue)
+            if (value is not JsonElement jsonValue)
                 return value;
 
-            return jsonValue.ValueKind switch
+            string[] numericColumns =
             {
-                System.Text.Json.JsonValueKind.String =>
-                    jsonValue.GetString()!,
-
-                System.Text.Json.JsonValueKind.Number =>
-                    jsonValue.TryGetInt32(out int intValue)
-                        ? intValue
-                        : jsonValue.GetDouble(),
-
-                System.Text.Json.JsonValueKind.True => true,
-
-                System.Text.Json.JsonValueKind.False => false,
-
-                _ => throw new ArgumentException(
-                    "Unsupported filter value.")
+                "calories", "protein", "fat", "sodium",
+                "fiber", "carbo", "sugars", "potass",
+                "vitamins", "shelf", "weight", "cups", "rating"
             };
+
+            string[] textColumns =
+            {
+            "name", "mfr", "type"
+            };
+            
+            if (numericColumns.Contains(column))
+            {
+                if (jsonValue.ValueKind == JsonValueKind.Number)
+                {
+                    return jsonValue.TryGetInt32(out int intValue)
+                        ? intValue
+                        : jsonValue.GetDouble();
+                }
+
+                if (jsonValue.ValueKind == JsonValueKind.String)
+                {
+                    string stringValue = jsonValue.GetString()!;
+
+                    if (int.TryParse(stringValue, out int intValue))
+                        return intValue;
+
+                    if (double.TryParse(
+                        stringValue,
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out double doubleValue))
+                        return doubleValue;
+                }
+
+                throw new ArgumentException(
+                    $"Invalid numeric value for column '{column}'.");
+            }
+
+            if (textColumns.Contains(column))
+            {
+                if (jsonValue.ValueKind == JsonValueKind.String)
+                    return jsonValue.GetString()!;
+
+                throw new ArgumentException(
+                    $"Invalid text value for column '{column}'.");
+            }
+
+            throw new ArgumentException($"Unsupported column: {column}");
         }
 
         private static string GetSqlColumn(string requestedColumn)
